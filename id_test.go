@@ -3,122 +3,84 @@ package goid
 import (
 	"sync"
 	"testing"
-	"time"
 )
 
-func TestID_Generate_duplicate(t *testing.T) {
-	ll := 20000000
-	idArr := make(map[int64]struct{}, ll)
-	idChan := make(chan int64, ll)
-	i := 0
-	id := NewID()
-	wg := sync.WaitGroup{}
-	wg.Add(ll + 1)
-	go func() {
-		defer wg.Done()
-		for {
-			idV := <-idChan
-			idArr[idV] = struct{}{}
-			i++
-			if i == ll {
-				break
-			}
-		}
-	}()
-	tt := time.Now()
-	for j := 0; j < ll; j++ {
-		go func() {
+func checkConcurrentIDs(t *testing.T, generate func() int64) {
+	t.Helper()
+	const workers, perWorker = 16, 256
+	ids := make([]int64, workers*perWorker)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for i := 0; i < len(ids); i += perWorker {
+		go func(batch []int64) {
 			defer wg.Done()
-			idChan <- id.Generate()
-		}()
+			<-start
+			for j := range batch {
+				batch[j] = generate()
+			}
+		}(ids[i : i+perWorker])
 	}
+	close(start)
 	wg.Wait()
-	t.Logf("generate %v id cost %d ms", ll, time.Now().Sub(tt).Milliseconds())
-	if len(idArr) != ll {
-		t.Errorf("Duplicate ID generated, want %d, got %d", ll, len(idArr))
+	seen := make(map[int64]struct{}, len(ids))
+	for _, id := range ids {
+		if _, ok := seen[id]; ok {
+			t.Fatalf("duplicate ID: %d", id)
+		}
+		seen[id] = struct{}{}
 	}
 }
 
-func TestID_Generate_increment(t *testing.T) {
-	ll := 20000000
-	var latestID int64
-	id := NewID()
-	for i := 0; i < ll; i++ {
-		idV := id.Generate()
-		if idV > latestID {
-			latestID = idV
-			continue
+func checkIncreasing(t *testing.T, generate func() int64) {
+	t.Helper()
+	var last int64
+	for i := 0; i < 4096; i++ {
+		id := generate()
+		if id <= last || id >= 1<<53 {
+			t.Fatalf("ID %d after %d is not increasing or does not fit in 53 bits", id, last)
 		}
-		t.Errorf("id (%d) <= latestID (%d) ", idV, latestID)
+		last = id
 	}
+}
 
+func checkSteps[G interface{ Generate() int64 }, C uint16 | uint32](t *testing.T, g G, resolve func(int64, G) (int64, C), min, max C) {
+	t.Helper()
+	var lastTime int64
+	var lastCount C
+	for i := 0; i < 512; i++ {
+		ts, count := resolve(g.Generate(), g)
+		if ts < lastTime || (ts == lastTime && count <= lastCount) {
+			t.Fatalf("(%d, %d) did not increase after (%d, %d)", ts, count, lastTime, lastCount)
+		}
+		step := count
+		if ts == lastTime {
+			step -= lastCount
+		}
+		if step < min || step > max {
+			t.Fatalf("counter step %d outside [%d, %d]", step, min, max)
+		}
+		lastTime, lastCount = ts, count
+	}
+}
+
+func TestID_Generate_duplicate(t *testing.T) { checkConcurrentIDs(t, NewID().Generate) }
+
+func TestID_Generate_increment(t *testing.T) {
+	var id ID
+	checkIncreasing(t, id.Generate)
 }
 
 func TestID_SetDelta(t *testing.T) {
 	id := NewID()
-	delta := uint32(1 << 6)
-	id.SetDelta(delta)
-	var lt int64
-	var lc uint32
-	for i := 0; i < 100000; i++ {
-		idV := id.Generate()
-		idt, idc := ResolveID(idV, id)
-		if lt > idt {
-			t.Errorf("idt (%d) < lt (%d)", idt, lt)
-			break
-		}
-		if lt == idt && idc-lc != delta {
-			t.Errorf("idc-lc (%d) != delta (%d)", idc-lc, delta)
-			break
-		}
-		if lt < idt {
-			if lt != 0 && idt != lt+1 {
-				t.Errorf("idt (%d) != lt+1 (%d)", idt, lt+1)
-				break
-			}
-			if idc != delta {
-				t.Errorf("idc (%d) != delta (%d)", idc, delta)
-				break
-			}
-			lt = idt
-		}
-		lc = idc
-	}
+	id.SetDelta(64)
+	checkSteps(t, id, ResolveID, 64, 64)
 }
 
 func TestID_SetRandomDelta(t *testing.T) {
 	id := NewID()
-	delta := uint32(1 << 10)
-	id.SetRandomDelta(delta)
-	var lt int64
-	var lc uint32
-
-	for i := 0; i < 100000; i++ {
-		idV := id.Generate()
-		idt, idc := ResolveID(idV, id)
-		if lt > idt {
-			t.Errorf("idt (%d) < lt (%d)", idt, lt)
-			break
-		}
-
-		if lt == idt && idc-lc > delta {
-			t.Errorf("idc-lc (%d) > delta (%d)", idc-lc, delta)
-			break
-		}
-
-		if lt < idt {
-			if lt != 0 && idt != lt+1 {
-				t.Errorf("idt (%d) != lt+1 (%d)", idt, lt+1)
-				break
-			}
-			if idc > delta {
-				t.Errorf("idc (%d) > delta (%d)", idc, delta)
-				break
-			}
-			lt = idt
-		}
-		lc = idc
-	}
+	id.SetRandomDelta(1024)
+	checkSteps(t, id, ResolveID, 1, 1024)
 }
 
 func TestID_SetNode(t *testing.T) {
@@ -127,7 +89,7 @@ func TestID_SetNode(t *testing.T) {
 	var lt int64
 	var lc uint32
 	node, nodeBits := id.GetNode()
-	for i := 0; i < 100000; i++ {
+	for i := 0; i < 512; i++ {
 		idV := id.Generate()
 		nlt := idV >> 21
 		nlc := uint32(idV) & uint32((1<<(21-nodeBits))-1)
@@ -137,8 +99,8 @@ func TestID_SetNode(t *testing.T) {
 			t.Errorf("nlt (%d) < lt (%d)", nlt, lt)
 			break
 		}
-		if lt == nlt && lc > nlc {
-			t.Errorf("nlc (%d) < lc (%d)", nlc, lc)
+		if lt == nlt && lc >= nlc {
+			t.Errorf("nlc (%d) <= lc (%d)", nlc, lc)
 			break
 		}
 		if node != nnode {

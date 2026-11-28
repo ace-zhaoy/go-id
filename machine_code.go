@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net"
 	"os"
+	"strconv"
 )
 
 var netInterfaceAddrs = net.InterfaceAddrs
@@ -31,6 +32,12 @@ func GetLocalIP() (ip string, err error) {
 }
 
 func GenerateMachineCode(bits int8) (code int, err error) {
+	if bits < 0 || bits >= strconv.IntSize {
+		return 0, errors.New("machine code width must fit in a non-negative int")
+	}
+	if bits == 0 {
+		return 0, nil
+	}
 	machineName, err := osHostname()
 	if err != nil {
 		return
@@ -41,6 +48,6 @@ func GenerateMachineCode(bits int8) (code int, err error) {
 	}
 	combinedString := machineName + "_" + ip
 	hash := sha256.Sum256([]byte(combinedString))
-	code = int(binary.BigEndian.Uint64(hash[:])) & int(1<<bits-1)
+	code = int(binary.BigEndian.Uint64(hash[:]) & (uint64(1)<<bits - 1))
 	return
 }
