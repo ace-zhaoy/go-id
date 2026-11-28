@@ -1,4 +1,4 @@
-module github.com/ace-zhaoy/go-id
+module github.com/ace-zhaoy/go-id/v2
 
 go 1.19
 

@@ -34,8 +34,10 @@
 
 # 使用
 ```shell
-go get github.com/ace-zhaoy/go-id
+go get github.com/ace-zhaoy/go-id/v2
 ```
+
+从 v1 升级时，将导入路径改为 `github.com/ace-zhaoy/go-id/v2`，包名仍是 `goid`。如果原来在发号期间调用 `SetNode` 或 `ID3.SetBits` 更改布局，请将这些调用移到首次发号前；重复设置相同布局不受影响。
 
 #### 快速使用（单机，按需选择一种）
 ```go
