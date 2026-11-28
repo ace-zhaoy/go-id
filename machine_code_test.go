@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net"
 	"os"
+	"strconv"
 	"testing"
 )
 
@@ -103,7 +104,7 @@ func TestGenerateMachineCode(t *testing.T) {
 				bits: 32,
 			},
 			wantCode: 1352976146,
-			wantErr:  false,
+			wantErr:  strconv.IntSize == 32,
 		},
 		{
 			name: "GenerateMachineCode 6",
@@ -121,9 +122,25 @@ func TestGenerateMachineCode(t *testing.T) {
 				t.Errorf("GenerateMachineCode() error = %v, wantErr %v", err, tt.wantErr)
 				return
 			}
-			if gotCode != tt.wantCode {
+			if !tt.wantErr && gotCode != tt.wantCode {
 				t.Errorf("GenerateMachineCode() gotCode = %v, want %v", gotCode, tt.wantCode)
 			}
 		})
+	}
+}
+
+func TestGenerateMachineCodeWidth(t *testing.T) {
+	defer func() { osHostname = os.Hostname }()
+	osHostname = func() (string, error) {
+		t.Fatal("zero or invalid width should not query the hostname")
+		return "", nil
+	}
+	for _, bits := range []int8{-1, strconv.IntSize, 127} {
+		if _, err := GenerateMachineCode(bits); err == nil {
+			t.Errorf("expected error for width %d", bits)
+		}
+	}
+	if code, err := GenerateMachineCode(0); err != nil || code != 0 {
+		t.Fatalf("zero-bit code = (%d, %v), want (0, nil)", code, err)
 	}
 }
